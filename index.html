@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="GPU Benchmark">
 <meta name="theme-color" content="#000000">
-<title>GPU Fractal Benchmark</title>
+<title>GPU Fractal Benchmark // Reflections</title>
 <style>
   :root { --bg:#0b0d12; --fg:#e8ebf2; --mute:#8a93a6; --acc:#6ee7b7; --card:#141824; }
   @media (prefers-color-scheme: light) { :root { --bg:#f4f6fa; --fg:#12151c; --mute:#5b6478; --acc:#047857; --card:#fff; } }
@@ -20,8 +20,6 @@
   #stage { position:relative; background:#000; border-radius:12px; overflow:hidden; aspect-ratio:16/9; }
   #gl { width:100%; height:100%; display:block; }
   #gl { object-fit:cover; }
-  body.running { overflow:hidden; overscroll-behavior:none; touch-action:none; }
-  body.running #stage { position:fixed; inset:0; z-index:1000; width:100vw; height:100vh; height:100dvh; aspect-ratio:auto; border-radius:0; }
   #hud { position:absolute; left:calc(env(safe-area-inset-left, 0px) + 12px); top:calc(env(safe-area-inset-top, 0px) + 12px); font:13px/1.4 ui-monospace,Menlo,Consolas,monospace; color:#fff; text-shadow:0 1px 3px #000; pointer-events:none; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:16px; }
   .card { background:var(--card); border-radius:12px; padding:14px 16px; }
@@ -32,12 +30,19 @@
   th,td { text-align:left; padding:8px 14px; font-size:.9rem; }
   th { color:var(--mute); font-weight:500; }
   #gpu { color:var(--mute); font-size:.85rem; margin-top:12px; }
+  #hud { white-space:pre-line; background:#080d16c9; border:1px solid #ffffff24; border-radius:8px; padding:10px 12px; }
+  .controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:0 0 16px; }
+  button { border:1px solid var(--acc); border-radius:8px; background:var(--acc); color:#07130e; font:600 14px system-ui; padding:10px 16px; cursor:pointer; }
+  #stop { background:var(--card); color:var(--fg); border-color:var(--mute); }
+  button:disabled { opacity:.45; cursor:default; }
+  .notice { color:var(--mute); font-size:.85rem; }
 </style>
 </head>
 <body>
 <main>
   <h1>GPU Fractal Benchmark</h1>
-  <p class="sub">Ray-marches an animated 3D Mandelbulb with shadows and 9x supersampling, at full display resolution, cycling through four increasingly heavy stages forever. Close this tab to stop it.</p>
+  <p class="sub">Animated Mandelbulb with soft shadows, metallic environment reflections, ambient occlusion and progressive rendering detail. Four short benchmark stages, with a fixed maximum resolution.</p>
+  <div class="controls"><button id="start" type="button">Start benchmark</button><button id="stop" type="button" disabled>Stop / Esc</button><span class="notice">Up to 24 seconds. May increase power use and temperature. Stops on tab changes or slow rendering.</span></div>
 
   <div id="stage">
     <canvas id="gl"></canvas>
@@ -46,12 +51,12 @@
   <canvas id="graph" width="900" height="80"></canvas>
 
   <div class="grid">
-    <div class="card"><b id="score">–</b><span>Score</span></div>
-    <div class="card"><b id="fps">–</b><span>Avg GPU FPS (uncapped)</span></div>
-    <div class="card"><b id="low">–</b><span>1% low FPS</span></div>
+    <div class="card"><b id="score">–</b><span>Relative display score</span></div>
+    <div class="card"><b id="fps">–</b><span>GPU FPS (timer estimate)</span></div>
+    <div class="card"><b id="low">–</b><span>1% low display FPS</span></div>
     <div class="card"><b id="disp">–</b><span>Display FPS (vsync-capped)</span></div>
   </div>
-  <table id="tbl"><thead><tr><th>Stage</th><th>Resolution</th><th>Steps / iterations</th><th>Avg FPS</th><th>1% low</th></tr></thead><tbody></tbody></table>
+  <table id="tbl"><thead><tr><th>Stage</th><th>Resolution</th><th>Steps / iterations / samples</th><th>Display FPS</th><th>1% low</th></tr></thead><tbody></tbody></table>
   <div id="gpu"></div>
 </main>
 
@@ -61,16 +66,13 @@
 
   // Benchmark stages: more pixels, more march steps, more fractal iterations.
   var STAGES = [
-    { name: "Light",   w: 1280, h: 720,  steps: 160, iter: 11, secs: 8 },
-    { name: "Medium",  w: 1600, h: 900,  steps: 240, iter: 13, secs: 8 },
-    { name: "Heavy",   w: 1920, h: 1080, steps: 320, iter: 15, secs: 8 },
-    { name: "Extreme", w: 1920, h: 1080, steps: 420, iter: 17, secs: 10 }
+    { name:"Light", w:640, h:360, steps:64, iter:8, samples:1, secs:6 },
+    { name:"Medium", w:800, h:450, steps:80, iter:10, samples:1, secs:6 },
+    { name:"Heavy", w:960, h:540, steps:96, iter:11, samples:1, secs:6 },
+    { name:"Ultra", w:960, h:540, steps:112, iter:12, samples:2, secs:6 }
   ];
-  var WARMUP_FRAMES = 8;
-  // Render at full device pixel ratio so high-density screens (iPhone) get real extra pixels, not just CSS ones.
-  var SS = Math.min(window.devicePixelRatio || 1, 4);
-  // The shader supersamples each pixel 3x3 (9 full ray marches per pixel), used only for the score weighting below.
-  var AA = 9;
+  var WARMUP_FRAMES = 3;
+  var startButton = document.getElementById("start"), stopButton = document.getElementById("stop");
 
   var canvas = document.getElementById("gl");
   var gl = canvas.getContext("webgl", { antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: false });
@@ -79,6 +81,7 @@
 
   if (!gl) {
     hud.textContent = "WebGL isn't available in this browser.";
+    startButton.disabled = true;
     return;
   }
 
@@ -90,13 +93,13 @@
 
   var fs = [
     "precision highp float;",
-    "uniform vec2 uRes; uniform float uTime; uniform int uSteps; uniform int uIter;",
+    "uniform vec2 uRes; uniform float uTime; uniform int uSteps; uniform int uIter; uniform int uSamples;",
     "float de(vec3 p){",
     "  vec3 z = p; float dr = 1.0, r = 0.0;",
     "  float power = 7.0 + 2.0 * sin(uTime * 0.25);",
     "  for (int i = 0; i < 16; i++) {",
     "    if (i >= uIter) break;",
-    "    r = length(z); if (r > 2.0) break;",
+    "    r = max(length(z), 0.000001); if (r > 2.0) break;",
     "    float th = acos(clamp(z.z / r, -1.0, 1.0)) * power;",
     "    float ph = atan(z.y, z.x) * power;",
     "    dr = pow(r, power - 1.0) * power * dr + 1.0;",
@@ -109,7 +112,7 @@
     // Hard-shadow ray: marches from the surface toward the light using the SAME step budget.
     "float shadow(vec3 p, vec3 l){",
     "  float t = 0.02, res = 1.0;",
-    "  for (int i = 0; i < 512; i++) {",
+    "  for (int i = 0; i < 128; i++) {",
     "    if (i >= uSteps) break;",
     "    float d = de(p + l * t);",
     "    if (d < 0.0006) { res = 0.0; break; }",
@@ -125,13 +128,14 @@
     "  vec3 f = normalize(-ro), rt = normalize(cross(f, vec3(0.0, 1.0, 0.0))), up = cross(rt, f);",
     "  vec3 rd = normalize(f * 1.6 + rt * uv.x + up * uv.y);",
     "  float t = 0.0, d = 0.0; int n = 0; bool hit = false;",
-    "  for (int i = 0; i < 512; i++) {",
+    "  for (int i = 0; i < 128; i++) {",
     "    if (i >= uSteps) break;",
     "    d = de(ro + rd * t); n = i;",
     "    if (d < 0.0006) { hit = true; break; }",
     "    t += d; if (t > 6.0) break;",
     "  }",
-    "  vec3 col = mix(vec3(0.02, 0.03, 0.06), vec3(0.08, 0.12, 0.22), uv.y + 0.5);",
+    "  vec3 col = mix(vec3(0.008, 0.014, 0.035), vec3(0.055, 0.10, 0.20), clamp(uv.y + 0.5, 0.0, 1.0));",
+    "  col += vec3(0.04, 0.06, 0.14) * exp(-5.0 * dot(uv, uv));",
     "  if (hit) {",
     "    vec3 p = ro + rd * t; vec3 nn = nrm(p);",
     "    vec3 l = normalize(vec3(0.6, 0.8, -0.4));",
@@ -139,22 +143,31 @@
     "    float sh = shadow(p + nn * 0.002, l);",
     "    float ao = 1.0 - float(n) / float(uSteps);",
     "    vec3 base = 0.5 + 0.5 * cos(6.2831 * (length(p) * 0.6 + vec3(0.0, 0.33, 0.67)) + uTime * 0.3);",
-    "    col = base * (0.15 + 0.85 * diff * sh) * (0.3 + 0.7 * ao);",
+    "    float occ = 0.0;",
+    "    for (int j = 1; j <= 3; j++) {",
+    "      float h = 0.012 * float(j);",
+    "      occ += max(h - de(p + nn * h), 0.0) / float(j);",
+    "    }",
+    "    ao *= clamp(1.0 - 8.0 * occ, 0.15, 1.0);",
+    "    vec3 refl = reflect(rd, nn);",
+    "    vec3 env = mix(vec3(0.025,0.055,0.12), vec3(0.4,0.65,0.95), smoothstep(-0.2,0.9,refl.y));",
+    "    env += vec3(1.0,0.28,0.1) * pow(max(dot(refl,normalize(vec3(-0.6,0.3,0.8))),0.0),24.0);",
+    "    float fresnel = 0.08 + 0.75 * pow(1.0-max(dot(nn,-rd),0.0),5.0);",
+    "    float spec = pow(max(dot(refl,l),0.0),48.0);",
+    "    col = base * (0.15 + 0.85 * diff * sh) * (0.3 + 0.7 * ao) + env * fresnel * ao + vec3(1.0,0.85,0.65) * spec * sh;",
+    "    col = col / (1.0 + col);",
     "  }",
     "  return col;",
     "}",
     "void main(){",
-    // 3x3 supersample: each tap reruns the full ray march + shadow march above, ~9x the per-pixel cost.
-    "  vec3 acc = vec3(0.0);",
-    "  for (int sx = 0; sx < 3; sx++) {",
-    "    for (int sy = 0; sy < 3; sy++) {",
-    "      vec2 off = (vec2(float(sx), float(sy)) - 1.0) / uRes;",
-    "      vec2 uv = (gl_FragCoord.xy + off - 0.5 * uRes) / uRes.y;",
-    "      acc += render(uv);",
-    "    }",
-    "  }",
-    "  vec3 col = acc * (1.0 / 9.0);",
-    "  gl_FragColor = vec4(pow(col, vec3(0.4545)), 1.0);",
+    "  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;",
+    "  vec3 col;",
+    "  if (uSamples > 1) {",
+    "    vec2 delta = vec2(0.25, -0.25) / uRes.y;",
+    "    col = 0.5 * (render(uv - delta) + render(uv + delta));",
+    "  } else { col = render(uv); }",
+    "  col *= 1.0 - 0.25 * smoothstep(0.35,0.95,length(uv));",
+    "  gl_FragColor = vec4(pow(clamp(col,0.0,1.0), vec3(0.4545)), 1.0);",
     "}"
   ].join("\n");
 
@@ -170,9 +183,14 @@
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
   } catch (e) {
     hud.textContent = "Shader failed to compile: " + e.message;
+    startButton.disabled = true;
     return;
   }
-  gl.linkProgram(prog); gl.useProgram(prog);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    hud.textContent = "Shader link failed."; startButton.disabled = true; return;
+  }
+  gl.useProgram(prog);
 
   var buf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -183,7 +201,13 @@
 
   var uRes = gl.getUniformLocation(prog, "uRes"), uTime = gl.getUniformLocation(prog, "uTime"),
       uSteps = gl.getUniformLocation(prog, "uSteps"), uIter = gl.getUniformLocation(prog, "uIter");
-  var px = new Uint8Array(4);
+  var uSamples = gl.getUniformLocation(prog,"uSamples");
+  var timer = gl.getExtension("EXT_disjoint_timer_query");
+  var pending = null, active = false, raf = 0, generation = 0, deadline = 0;
+  function clearQuery() {
+    if (pending && timer && !gl.isContextLost()) timer.deleteQueryEXT(pending);
+    pending = null;
+  }
 
   function pct(arr, q) {            // q-th percentile of a numeric array
     var s = arr.slice().sort(function (a, b) { return a - b; });
@@ -207,108 +231,102 @@
   }
 
   var results = [];
-
   function runStage(idx, done) {
-    var st = STAGES[idx];
-    var pw = Math.round(st.w * SS), ph = Math.round(st.h * SS);
+    var st = STAGES[idx], token = generation;
+    var pw = st.w, ph = st.h;
     canvas.width = pw; canvas.height = ph;
-    gl.viewport(0, 0, pw, ph);
-    gl.uniform2f(uRes, pw, ph);
-    gl.uniform1i(uSteps, st.steps);
-    gl.uniform1i(uIter, st.iter);
-
-    var gpuMs = [], dispMs = [], frame = 0, tStart = 0, lastRaf = 0, tAnim = 0;
-
+    gl.viewport(0,0,pw,ph);
+    gl.uniform2f(uRes,pw,ph);
+    gl.uniform1i(uSteps,st.steps);
+    gl.uniform1i(uIter,st.iter);
+    gl.uniform1i(uSamples,st.samples);
+    var gpuMs = [], dispMs = [], frame = 0, tStart = 0, last = 0, slow = 0;
     function tick(now) {
-      if (!tStart) { tStart = now; lastRaf = now; }
-      if (lastRaf !== now) { if (frame > WARMUP_FRAMES) dispMs.push(now - lastRaf); }
-      lastRaf = now;
-
-      tAnim = (now - tStart) / 1000 + idx * 8;
-      gl.uniform1f(uTime, tAnim);
-
-      var t0 = performance.now();
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // forces the GPU to finish this frame
-      var dt = performance.now() - t0;
-      frame++;
-      if (frame > WARMUP_FRAMES) gpuMs.push(dt);
-
-      var elapsed = (now - tStart) / 1000;
-      hud.textContent = "Stage " + (idx + 1) + "/" + STAGES.length + " · " + st.name + " · " + pw + "×" + ph +
-        "\n" + (1000 / Math.max(dt, 0.01)).toFixed(0) + " GPU FPS · " + dt.toFixed(1) + " ms/frame" +
-        "\n" + Math.max(0, st.secs - elapsed).toFixed(1) + " s left";
-      drawGraph(gpuMs);
-
-      if (elapsed < st.secs) requestAnimationFrame(tick);
-      else {
-        if (gpuMs.length) {
-          results.push({
-            stage: st, pw: pw, ph: ph, fps: 1000 / mean(gpuMs), low: 1000 / pct(gpuMs, 0.99),
-            disp: dispMs.length ? 1000 / mean(dispMs) : 0
-          });
-        }
-        done();
+      if (!active || token !== generation) return;
+      if (document.hidden || gl.isContextLost()) { finish("STOPPED"); return; }
+      if (performance.now() >= deadline) { finish("TIME LIMIT REACHED"); return; }
+      if (!tStart) tStart = now;
+      if (last) {
+        var dt = now-last;
+        if (dt < 15) { raf = requestAnimationFrame(tick); return; }
+        if (dt > 200) slow++; else slow = 0;
+        if (slow >= 2 || dt > 700) { finish("STOPPED: SLOW RENDERING"); return; }
       }
+      if (pending && timer) {
+        if (gl.getParameter(timer.GPU_DISJOINT_EXT)) clearQuery();
+        else if (timer.getQueryObjectEXT(pending,timer.QUERY_RESULT_AVAILABLE_EXT)) {
+          var ms = timer.getQueryObjectEXT(pending,timer.QUERY_RESULT_EXT)/1e6;
+          clearQuery();
+          if (ms > 200) { finish("STOPPED: HIGH GPU FRAME TIME"); return; }
+          if (frame > WARMUP_FRAMES && ms > 0) gpuMs.push(ms);
+        } else {
+          raf = requestAnimationFrame(tick); return;
+        }
+      }
+      if (last && frame > WARMUP_FRAMES) dispMs.push(now-last);
+      last = now;
+      var elapsed = (now-tStart)/1000;
+      if (elapsed >= st.secs) {
+        if (dispMs.length) results.push({stage:st,pw:pw,ph:ph,fps:1000/mean(dispMs),low:1000/pct(dispMs,0.99),gpu:gpuMs.length?1000/mean(gpuMs):null});
+        clearQuery(); done(); return;
+      }
+      gl.uniform1f(uTime,elapsed+idx*6);
+      if (timer) { pending=timer.createQueryEXT(); if(pending) timer.beginQueryEXT(timer.TIME_ELAPSED_EXT,pending); }
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      if (pending && timer) timer.endQueryEXT(timer.TIME_ELAPSED_EXT);
+      frame++;
+      hud.textContent = "Stage " + (idx+1) + "/" + STAGES.length + " · " + st.name + " · " + pw + "×" + ph +
+        "\n" + (dispMs.length ? (1000/mean(dispMs)).toFixed(1)+" display FPS" : "Warming up") +
+        (gpuMs.length ? " · "+(1000/mean(gpuMs)).toFixed(1)+" GPU FPS" : "") +
+        "\n" + Math.max(0,st.secs-elapsed).toFixed(1) + " s left · Esc to stop";
+      drawGraph(dispMs);
+      raf = requestAnimationFrame(tick);
     }
-    requestAnimationFrame(tick);
+    raf = requestAnimationFrame(tick);
   }
-
   function updateStats() {
     if (!results.length) return;
-
-    var score = 0, body = document.querySelector("#tbl tbody");
-    body.innerHTML = "";
-    results.forEach(function (r) {
-      var s = r.stage;
-      var work = (r.pw * r.ph / 1e6) * (s.steps / 64) * (s.iter / 6) * AA;   // relative workload per frame
-      score += r.fps * work;
-      var tr = document.createElement("tr");
-      tr.innerHTML = "<td>" + s.name + "</td><td>" + r.pw + "×" + r.ph + "</td><td>" + s.steps + " / " + s.iter +
-        "</td><td>" + r.fps.toFixed(1) + "</td><td>" + r.low.toFixed(1) + "</td>";
+    var score=0, body=document.querySelector("#tbl tbody");
+    body.textContent="";
+    results.forEach(function(r) {
+      var st=r.stage;
+      score += r.fps * (r.pw*r.ph/1e6)*(st.steps/64)*(st.iter/6)*st.samples;
+      var tr=document.createElement("tr");
+      tr.innerHTML="<td>"+st.name+"</td><td>"+r.pw+"×"+r.ph+"</td><td>"+st.steps+" / "+st.iter+" / "+st.samples+"</td><td>"+r.fps.toFixed(1)+"</td><td>"+r.low.toFixed(1)+"</td>";
       body.appendChild(tr);
     });
-    var avg = mean(results.map(function (r) { return r.fps; }));
-    var low = mean(results.map(function (r) { return r.low; }));
-    var disp = mean(results.map(function (r) { return r.disp; }));
-    document.getElementById("score").textContent = Math.round(score * 10).toLocaleString();
-    document.getElementById("fps").textContent = avg.toFixed(1);
-    document.getElementById("low").textContent = low.toFixed(1);
-    document.getElementById("disp").textContent = disp.toFixed(0);
+    var g=results.filter(function(r){return r.gpu!==null;}).map(function(r){return r.gpu;});
+    document.getElementById("score").textContent=Math.round(score*10).toLocaleString();
+    document.getElementById("fps").textContent=g.length?mean(g).toFixed(1):"N/A";
+    document.getElementById("low").textContent=mean(results.map(function(r){return r.low;})).toFixed(1);
+    document.getElementById("disp").textContent=mean(results.map(function(r){return r.fps;})).toFixed(1);
   }
-
-  var stageEl = document.getElementById("stage");
-  function enterFull() {
-    document.body.classList.add("running");
-    window.scrollTo(0, 1);
-    try {
-      var req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
-      if (req && !document.fullscreenElement && !document.webkitFullscreenElement) {
-        var p = req.call(stageEl);
-        if (p && p.catch) p.catch(function () {});
-      }
-    } catch (e) {}
+  function finish(message) {
+    active=false; generation++; cancelAnimationFrame(raf); clearQuery();
+    startButton.disabled=gl.isContextLost(); stopButton.disabled=true;
+    updateStats(); hud.textContent=message;
   }
-
-  // Cycles the stages forever. There is no stop control in the page; closing
-  // or navigating away from the tab is the only way to end the run.
-  function runForever() {
-    results = [];
-    enterFull();
-    var i = 0;
-    (function next() {
-      if (i >= STAGES.length) { i = 0; updateStats(); results = []; }
-      runStage(i++, next);
+  function start() {
+    if(active || document.hidden || gl.isContextLost()) return;
+    active=true; generation++; results=[]; deadline=performance.now()+26000;
+    startButton.disabled=true; stopButton.disabled=false;
+    document.querySelector("#tbl tbody").textContent="";
+    ["score","fps","low","disp"].forEach(function(id){document.getElementById(id).textContent="–";});
+    var idx=0;
+    (function next(){
+      if(!active)return;
+      updateStats();
+      if(idx>=STAGES.length){finish("BENCHMARK COMPLETE");return;}
+      runStage(idx++,next);
     })();
   }
-
-  // Native browser popup on page load; the benchmark starts after OK and then never stops.
-  window.addEventListener("load", function () {
-    setTimeout(function () {
-      alert("This page runs a very intense GPU benchmark that runs continuously and does not stop on its own.\n\nIt renders an animated 3D fractal at full resolution with shadows and 9x supersampling, cycling through four stages of increasing difficulty, forever. Expect heavy lag/stutter, your device to get noticeably warm, and fast battery drain the whole time it's open. Close or navigate away from this tab to stop it. Nothing is installed and no data leaves your device.\n\nPress OK to start.");
-      runForever();
-    }, 100);
-  });
+  startButton.addEventListener("click",start);
+  stopButton.addEventListener("click",function(){finish("BENCHMARK STOPPED");});
+  document.addEventListener("keydown",function(e){if(e.key==="Escape"&&active)finish("BENCHMARK STOPPED");});
+  document.addEventListener("visibilitychange",function(){if(document.hidden&&active)finish("STOPPED: TAB HIDDEN");});
+  window.addEventListener("pagehide",function(){if(active)finish("BENCHMARK STOPPED");});
+  canvas.addEventListener("webglcontextlost",function(){finish("GPU CONTEXT LOST — RELOAD TO RETRY");});
+  hud.textContent="READY / PRESS START";
 })();
 </script>
 </body>
