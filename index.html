@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="GPU Benchmark">
 <meta name="theme-color" content="#000000">
-<title>GPU Fractal Benchmark</title>
+<title>FRACTAL // GPU Benchmark</title>
 <style>
   :root { --bg:#0b0d12; --fg:#e8ebf2; --mute:#8a93a6; --acc:#6ee7b7; --card:#141824; }
   @media (prefers-color-scheme: light) { :root { --bg:#f4f6fa; --fg:#12151c; --mute:#5b6478; --acc:#047857; --card:#fff; } }
@@ -32,12 +32,30 @@
   th,td { text-align:left; padding:8px 14px; font-size:.9rem; }
   th { color:var(--mute); font-weight:500; }
   #gpu { color:var(--mute); font-size:.85rem; margin-top:12px; }
+  :root { --bg:#08090d; --fg:#f8f6ff; --mute:#a3a1af; --acc:#ff496c; --card:#14131c; color-scheme:dark; }
+  body { background:radial-gradient(ellipse at 50% 0%, #21101d 0%, #08090d 55%); }
+  h1 { font-size:clamp(1.7rem,5vw,3rem); font-weight:900; letter-spacing:-.06em; text-transform:uppercase; }
+  .eyebrow { color:#ff6382; font:700 11px ui-monospace,monospace; letter-spacing:.25em; margin-bottom:8px; }
+  #stage { border:1px solid #783348; box-shadow:0 0 35px #ff31551a; }
+  #stage::after { content:""; position:absolute; inset:0; pointer-events:none; box-shadow:inset 0 0 80px #08081080; }
+  #hud { white-space:pre-line; background:#090810bd; border:1px solid #ffffff24; border-left:3px solid #ff496c; border-radius:4px; padding:10px 12px; z-index:2; max-width:calc(100% - 24px); }
+  .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:14px 0; }
+  button { font:700 13px ui-monospace,monospace; text-transform:uppercase; letter-spacing:.08em; border-radius:6px; border:1px solid #ff496c; background:#ff496c; color:#12080e; padding:12px 18px; cursor:pointer; }
+  button:focus-visible { outline:2px solid white; outline-offset:3px; }
+  button:disabled { opacity:.45; cursor:default; }
+  #stop { background:#111019; color:white; border-color:#ffffff60; }
+  body.running #stop { position:fixed; z-index:1002; right:calc(env(safe-area-inset-right,0px) + 12px); bottom:calc(env(safe-area-inset-bottom,0px) + 12px); }
+  .card { border:1px solid #ffffff13; }
+  .card b { color:#ff6382; font-variant-numeric:tabular-nums; }
+  .hint { color:var(--mute); font-size:.8rem; }
 </style>
 </head>
 <body>
 <main>
-  <h1>GPU Fractal Benchmark</h1>
-  <p class="sub">Ray-marches an animated 3D Mandelbulb with shadows and 9x supersampling, at full display resolution, cycling through four increasingly heavy stages forever. Close this tab to stop it.</p>
+  <div class="eyebrow">REAL-TIME RENDERING / WEBGL</div>
+  <h1>Fractal // GPU Benchmark</h1>
+  <p class="sub">An animated 3D Mandelbulb with cinematic lighting, metallic colors and four short, progressively detailed test stages. Starts only when requested and finishes automatically.</p>
+  <div class="controls"><button id="start" type="button">Start benchmark</button><button id="stop" type="button" disabled>Stop / Esc</button><span class="hint">About 24 seconds · Stops when the tab is hidden.</span></div>
 
   <div id="stage">
     <canvas id="gl"></canvas>
@@ -47,7 +65,7 @@
 
   <div class="grid">
     <div class="card"><b id="score">–</b><span>Score</span></div>
-    <div class="card"><b id="fps">–</b><span>Avg GPU FPS (uncapped)</span></div>
+    <div class="card"><b id="fps">–</b><span>Avg render FPS (estimated)</span></div>
     <div class="card"><b id="low">–</b><span>1% low FPS</span></div>
     <div class="card"><b id="disp">–</b><span>Display FPS (vsync-capped)</span></div>
   </div>
@@ -61,16 +79,15 @@
 
   // Benchmark stages: more pixels, more march steps, more fractal iterations.
   var STAGES = [
-    { name: "Light",   w: 1280, h: 720,  steps: 160, iter: 11, secs: 8 },
-    { name: "Medium",  w: 1600, h: 900,  steps: 240, iter: 13, secs: 8 },
-    { name: "Heavy",   w: 1920, h: 1080, steps: 320, iter: 15, secs: 8 },
-    { name: "Extreme", w: 1920, h: 1080, steps: 420, iter: 17, secs: 10 }
+    { name: "Ignition", w: 640, h: 360, steps: 64, iter: 8, secs: 6 },
+    { name: "Pulse", w: 800, h: 450, steps: 80, iter: 9, secs: 6 },
+    { name: "Surge", w: 960, h: 540, steps: 100, iter: 10, secs: 6 },
+    { name: "Core", w: 1280, h: 720, steps: 128, iter: 12, secs: 6 }
   ];
-  var WARMUP_FRAMES = 8;
-  // Render at full device pixel ratio so high-density screens (iPhone) get real extra pixels, not just CSS ones.
-  var SS = Math.min(window.devicePixelRatio || 1, 4);
-  // The shader supersamples each pixel 3x3 (9 full ray marches per pixel), used only for the score weighting below.
-  var AA = 9;
+  var WARMUP_FRAMES = 2;
+  // Fixed render resolution for comparable, bounded runs.
+  var SS = 1;
+  var AA = 1;
 
   var canvas = document.getElementById("gl");
   var gl = canvas.getContext("webgl", { antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: false });
@@ -79,6 +96,7 @@
 
   if (!gl) {
     hud.textContent = "WebGL isn't available in this browser.";
+    document.getElementById("start").disabled = true;
     return;
   }
 
@@ -96,7 +114,7 @@
     "  float power = 7.0 + 2.0 * sin(uTime * 0.25);",
     "  for (int i = 0; i < 16; i++) {",
     "    if (i >= uIter) break;",
-    "    r = length(z); if (r > 2.0) break;",
+    "    r = max(length(z), 0.000001); if (r > 2.0) break;",
     "    float th = acos(clamp(z.z / r, -1.0, 1.0)) * power;",
     "    float ph = atan(z.y, z.x) * power;",
     "    dr = pow(r, power - 1.0) * power * dr + 1.0;",
@@ -131,7 +149,8 @@
     "    if (d < 0.0006) { hit = true; break; }",
     "    t += d; if (t > 6.0) break;",
     "  }",
-    "  vec3 col = mix(vec3(0.02, 0.03, 0.06), vec3(0.08, 0.12, 0.22), uv.y + 0.5);",
+    "  float halo = exp(-3.8 * dot(uv, uv));",
+    "  vec3 col = vec3(0.008, 0.005, 0.018) + halo * vec3(0.15, 0.015, 0.055);",
     "  if (hit) {",
     "    vec3 p = ro + rd * t; vec3 nn = nrm(p);",
     "    vec3 l = normalize(vec3(0.6, 0.8, -0.4));",
@@ -139,22 +158,19 @@
     "    float sh = shadow(p + nn * 0.002, l);",
     "    float ao = 1.0 - float(n) / float(uSteps);",
     "    vec3 base = 0.5 + 0.5 * cos(6.2831 * (length(p) * 0.6 + vec3(0.0, 0.33, 0.67)) + uTime * 0.3);",
-    "    col = base * (0.15 + 0.85 * diff * sh) * (0.3 + 0.7 * ao);",
+    "    float rim = pow(1.0 - max(dot(nn, -rd), 0.0), 3.0);",
+    "    float spec = pow(max(dot(reflect(-l, nn), -rd), 0.0), 40.0);",
+    "    float bands = 0.5 + 0.5 * cos(18.0 * length(p) - uTime * 1.5);",
+    "    base = mix(vec3(0.12, 0.025, 0.09), vec3(0.95, 0.16, 0.24), bands) * (0.7 + 0.3 * base);",
+    "    col = base * (0.18 + 0.82 * diff * sh) * (0.4 + 0.6 * ao) + rim * vec3(0.85, 0.07, 0.22) + spec * vec3(1.0, 0.72, 0.55);",
     "  }",
     "  return col;",
     "}",
     "void main(){",
-    // 3x3 supersample: each tap reruns the full ray march + shadow march above, ~9x the per-pixel cost.
-    "  vec3 acc = vec3(0.0);",
-    "  for (int sx = 0; sx < 3; sx++) {",
-    "    for (int sy = 0; sy < 3; sy++) {",
-    "      vec2 off = (vec2(float(sx), float(sy)) - 1.0) / uRes;",
-    "      vec2 uv = (gl_FragCoord.xy + off - 0.5 * uRes) / uRes.y;",
-    "      acc += render(uv);",
-    "    }",
-    "  }",
-    "  vec3 col = acc * (1.0 / 9.0);",
-    "  gl_FragColor = vec4(pow(col, vec3(0.4545)), 1.0);",
+    "  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;",
+    "  vec3 col = render(uv);",
+    "  col *= 1.0 - 0.30 * smoothstep(0.25, 0.9, length(uv));",
+    "  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(0.4545)), 1.0);",
     "}"
   ].join("\n");
 
@@ -170,9 +186,16 @@
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
   } catch (e) {
     hud.textContent = "Shader failed to compile: " + e.message;
+    document.getElementById("start").disabled = true;
     return;
   }
-  gl.linkProgram(prog); gl.useProgram(prog);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    hud.textContent = "Shader link failed.";
+    document.getElementById("start").disabled = true;
+    return;
+  }
+  gl.useProgram(prog);
 
   var buf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -206,10 +229,10 @@
     gctx.stroke();
   }
 
-  var results = [];
+  var results = [], active = false, raf = 0, generation = 0;
 
   function runStage(idx, done) {
-    var st = STAGES[idx];
+    var st = STAGES[idx], token = generation;
     var pw = Math.round(st.w * SS), ph = Math.round(st.h * SS);
     canvas.width = pw; canvas.height = ph;
     gl.viewport(0, 0, pw, ph);
@@ -220,6 +243,7 @@
     var gpuMs = [], dispMs = [], frame = 0, tStart = 0, lastRaf = 0, tAnim = 0;
 
     function tick(now) {
+      if (!active || token !== generation) return;
       if (!tStart) { tStart = now; lastRaf = now; }
       if (lastRaf !== now) { if (frame > WARMUP_FRAMES) dispMs.push(now - lastRaf); }
       lastRaf = now;
@@ -236,11 +260,11 @@
 
       var elapsed = (now - tStart) / 1000;
       hud.textContent = "Stage " + (idx + 1) + "/" + STAGES.length + " · " + st.name + " · " + pw + "×" + ph +
-        "\n" + (1000 / Math.max(dt, 0.01)).toFixed(0) + " GPU FPS · " + dt.toFixed(1) + " ms/frame" +
+        "\n" + (1000 / Math.max(dt, 0.01)).toFixed(0) + " estimated render FPS · " + dt.toFixed(1) + " ms/frame" +
         "\n" + Math.max(0, st.secs - elapsed).toFixed(1) + " s left";
       drawGraph(gpuMs);
 
-      if (elapsed < st.secs) requestAnimationFrame(tick);
+      if (elapsed < st.secs) raf = requestAnimationFrame(tick);
       else {
         if (gpuMs.length) {
           results.push({
@@ -251,7 +275,7 @@
         done();
       }
     }
-    requestAnimationFrame(tick);
+    raf = requestAnimationFrame(tick);
   }
 
   function updateStats() {
@@ -277,38 +301,41 @@
     document.getElementById("disp").textContent = disp.toFixed(0);
   }
 
-  var stageEl = document.getElementById("stage");
-  function enterFull() {
-    document.body.classList.add("running");
-    window.scrollTo(0, 1);
-    try {
-      var req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
-      if (req && !document.fullscreenElement && !document.webkitFullscreenElement) {
-        var p = req.call(stageEl);
-        if (p && p.catch) p.catch(function () {});
-      }
-    } catch (e) {}
+  var startButton = document.getElementById("start"), stopButton = document.getElementById("stop");
+  function finish(message) {
+    active = false;
+    generation++;
+    cancelAnimationFrame(raf);
+    document.body.classList.remove("running");
+    startButton.disabled = gl.isContextLost();
+    stopButton.disabled = true;
+    updateStats();
+    hud.textContent = message;
   }
-
-  // Cycles the stages forever. There is no stop control in the page; closing
-  // or navigating away from the tab is the only way to end the run.
-  function runForever() {
+  function start() {
+    if (active || gl.isContextLost()) return;
+    generation++;
+    active = true;
     results = [];
-    enterFull();
+    document.querySelector("#tbl tbody").textContent = "";
+    ["score","fps","low","disp"].forEach(function(id) { document.getElementById(id).textContent = "–"; });
+    startButton.disabled = true;
+    stopButton.disabled = false;
+    document.body.classList.add("running");
     var i = 0;
     (function next() {
-      if (i >= STAGES.length) { i = 0; updateStats(); results = []; }
+      if (!active) return;
+      updateStats();
+      if (i >= STAGES.length) { finish("BENCHMARK COMPLETE"); return; }
       runStage(i++, next);
     })();
   }
-
-  // Native browser popup on page load; the benchmark starts after OK and then never stops.
-  window.addEventListener("load", function () {
-    setTimeout(function () {
-      alert("This page runs a very intense GPU benchmark that runs continuously and does not stop on its own.\n\nIt renders an animated 3D fractal at full resolution with shadows and 9x supersampling, cycling through four stages of increasing difficulty, forever. Expect heavy lag/stutter, your device to get noticeably warm, and fast battery drain the whole time it's open. Close or navigate away from this tab to stop it. Nothing is installed and no data leaves your device.\n\nPress OK to start.");
-      runForever();
-    }, 100);
-  });
+  startButton.addEventListener("click", start);
+  stopButton.addEventListener("click", function() { finish("BENCHMARK STOPPED"); });
+  document.addEventListener("keydown", function(e) { if (e.key === "Escape" && active) finish("BENCHMARK STOPPED"); });
+  document.addEventListener("visibilitychange", function() { if (document.hidden && active) finish("STOPPED: TAB HIDDEN"); });
+  canvas.addEventListener("webglcontextlost", function() { finish("GPU CONTEXT LOST — RELOAD TO RETRY"); });
+  hud.textContent = "SYSTEM READY / PRESS START";
 })();
 </script>
 </body>
